@@ -1,44 +1,52 @@
 ---
 # defaults file for sa-php-apache
 
-  role_dir: "{{ role_path }}"
+role_dir: "{{ role_path }}"
 
-  option_install_xdebug: false
-  php_xdebug_version: 2.5.5
+# Install the apache webserver this role wires PHP into. The legacy role
+# assumed a companion sa-apache (or sa-lamp) had already installed apache;
+# the port installs it directly, which is a package no-op when a companion
+# role already installed it.
 
-  option_install_composer: true
+option_install_xdebug: false
 
-  apache_mode: worker # prefork not supported by role design, check sa-lamp
+option_install_composer: true
 
-  php_apache_user: www-data
-  php_apache_group: www-data
+apache_mode: worker # prefork not supported by role design, check sa-lamp
 
+php_apache_user: www-data
+php_apache_group: www-data
 
-  php_family: default # 5.4 | 5.5 | 5.6 | 7.0 | 7.1 | 7.2 | default
+# default — install the distribution's PHP. The legacy per-version family
+# selector (5.4/5.5/5.6/7.0/7.1/7.2, wired to the ondrej PPA) is removed:
+# those PHP releases are EOL and modern distros each ship exactly one PHP
+# (Ubuntu 24.04 → 8.3, Debian 13 → 8.4, EL 9 → 8.2, Alpine → 8.2).
+php_family: default
 
-  php_module_prefix: php
+php_module_prefix: php
 
-  pkg_dependencies_core:
-    - git
-    - curl
-    - libmysqlclient-dev
-    - unzip
+pkg_dependencies_core:
+  - git
+  - curl
+  - unzip
 
-  pkg_dependencies: []
+# legacy default also carried libmysqlclient-dev, needed only for the
+# removed source builds — drop it from the default set.
+pkg_dependencies: []
 
-  php_extensions_core:
-    - "{{php_module_prefix}}-mysql"
-    - "{{php_module_prefix}}-intl"
-    - "{{php_module_prefix}}-xmlrpc"
-    - "{{php_module_prefix}}-curl"
-    - "{{php_module_prefix}}-gd"
+# Additional PHP extensions to install, using DISTRIBUTION package names
+# (e.g. php-xml, php8.3-mbstring, php82-gd). The essential extensions
+# (mysql driver, intl, curl, gd) are installed by the role. The legacy
+# xmlrpc default is gone (the xmlrpc extension was removed upstream in
+# PHP 8).
+php_extensions_core: []
 
-  php_extensions: []
+php_extensions: []
 
-  timezone: Europe/London
+timezone: Europe/London
 
-  xdebug_remote_enable: 1
+xdebug_remote_enable: 1
 # IMPORTANT - SETTING BELOW TO 1 ON PROD SERVERS RESULTS TO EXPLOIT
 # AS  xdebug_remote_host is ignored
-  xdebug_remote_connect_back: 0
-  xdebug_remote_host: "127.0.0.1"
+xdebug_remote_connect_back: 0
+xdebug_remote_host: "127.0.0.1"

@@ -1,78 +1,82 @@
 ---
 - hosts: www
-  gather_facts: False
+  gather_facts: false
 
   vars:
-    - root_dir: "{{playbook_dir}}"
+    - root_dir: "{{ playbook_dir }}"
     - env: development
 
     - my_mysql_databases:
-       - name: app_db
-         encoding: utf8
-         collation: utf8_general_ci
+        - name: app_db
+          encoding: utf8
+          collation: utf8_general_ci
     - my_mysql_users:
-       - name: app_user
-         host: "%"
-         password: dYud8LHBBptGN96LSn0e
-         priv: "app_db.*:ALL"
-
+        - name: app_user
+          host: "%"
+          password: dYud8LHBBptGN96LSn0e
+          priv: "app_db.*:ALL"
 
   pre_tasks:
-    - debug: msg="Pre tasks section"
+    - name: Display pre-task message
+      ansible.builtin.debug:
+        msg: "Pre tasks section"
 
-    - name: ANSIBLE PYTHON | install python 2
-      raw: test -e /usr/bin/python || (apt -qqy update && apt install -qy python-minimal)
-      become: yes
+    - name: ANSIBLE PYTHON | install python 3 fallback if needed
+      ansible.builtin.raw: test -e /usr/bin/python3 || (apt -qqy update && apt install -qy python3)
+      become: true
+      changed_when: false
       tags:
         - create
 
-    - name:  UNPRIVILEGED USERS | Get acl dependency (ansible unprivileged user operations magic)
-      apt: pkg="acl"
-      become: yes
+    - name: UNPRIVILEGED USERS | Get acl dependency
+      ansible.builtin.apt:
+        name: acl
+      become: true
       tags:
         - create
 
-
-    - name: gather facts
-      setup:
+    - name: Gather facts
+      ansible.builtin.setup:
       tags:
         - always
-
-
-    - name: Include environment related variables
-      include_vars: "{{ item }}"
-      ignore_errors: true
-      with_first_found:
-       - "{{env}}_vars.yml"
-       - "local_vars.yml"
-      tags:
-        - always
-
-
 
   roles:
+    - role: "sa-apache"
 
-      - {
-          role: "sa-mysql",
-          tags: [create],
-          option_harden_mysql: true,
-          mysql_root_user: root,
-          mysql_root_password: devroot,
-          mysql_databases: "{{my_mysql_databases}}",
-          mysql_users: "{{my_mysql_users}}",
-        }
-      - {
-           role: "sa-apache",
-           tags: [create]
-        }
+    - role: "sa-php-apache"
+      option_install_xdebug: false
+      option_install_composer: true
+      php_family: default
 
-      - {
-         role: "sa-php-apache",
-         php_family: default, # 5.6 | 7.0 | hhvm |  default
-         option_install_xdebug: true,
-         tags: [update]
-        }
+    - role: "sa-mysql"
+      my_mysql_databases: "{{ my_mysql_databases }}"
+      my_mysql_users: "{{ my_mysql_users }}"
 
   tasks:
-     - include_tasks: components/create_demo_site.yml
-       tags: always
+    - name: Create demo site folder
+      ansible.builtin.file:
+        path: /var/www/demo
+        state: directory
+      become: true
+
+    - name: Push demo site contents
+      ansible.posix.synchronize:
+        src: "{{ root_dir }}/files/demosite/"
+        dest: /var/www/demo
+      become: true
+
+    - name: Template demosite apache config
+      ansible.builtin.template:
+        src: "{{ root_dir }}/templates/apache/site.conf.j2"
+        dest: /etc/apache2/sites-enabled/site.conf
+      become: true
+
+    - name: Restart apache
+      ansible.builtin.service:
+        name: apache2
+        state: restarted
+      become: true
+
+    - name: Display tasks message
+      ansible.builtin.debug:
+        msg: "Tasks section"

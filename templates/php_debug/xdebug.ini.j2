@@ -1,10 +1,12 @@
-; configuration for php xdebug module
-zend_extension = "{{item.php_module_path}}/xdebug.so"
-xdebug.remote_enable = {{xdebug_remote_enable | default(1)}}
-xdebug.remote_connect_back= {{xdebug_remote_connect_back | default(0) }}
-xdebug.remote_host= {{xdebug_remote_host | default('127.0.0.1')}}  # ignored/disabled, if above set to 1
-xdebug.remote_autostart = 1
-xdebug.remote_port = 9000
-xdebug.remote_handler = "dbgp"
-xdebug.profiler_enable = 0
-xdebug.profiler_enable_trigger = 1
+; Managed by sa-php-apache — xdebug 3.x syntax.
+; Legacy xdebug 2 directives are mapped:
+;   xdebug.remote_enable  -> xdebug.mode = debug
+;   xdebug.remote_host    -> xdebug.client_host
+;   xdebug.remote_connect_back -> xdebug.discover_client_host
+;   xdebug.remote_autostart -> xdebug.start_with_request
+; The zend_extension line comes from the distribution xdebug package's own ini
+; (on Alpine the role uncomments the shipped ini's commented line).
+xdebug.mode = {{ 'debug' if xdebug_remote_enable | default(1) | int else 'off' }}
+xdebug.client_host = {{ xdebug_remote_host | default('127.0.0.1') }}
+xdebug.discover_client_host = {{ xdebug_remote_connect_back | default(0) | int }}
+xdebug.start_with_request = yes
