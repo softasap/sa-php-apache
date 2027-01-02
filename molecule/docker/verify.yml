@@ -1,0 +1,104 @@
+---
+# Docker-scenario verification: package presence plus live CLI checks (the
+# containers run systemd as PID 1, so package postinsts started the
+# services, but policy-rc.d may block some starts — service-facts
+# assertions are skipped per boilerplate convention; the CLI GOLD
+# round-trip below already proves php executes).
+- name: Verify sa-php-apache installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert apache package present
+      ansible.builtin.assert:
+        that:
+          - "'apache2' in ansible_facts.packages"
+        fail_msg: "apache2 package is not installed"
+        success_msg: "apache2 package is installed"
+
+    - name: Verify | Assert PHP package present
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.packages.keys() | select('match', '^php') | list | length > 0
+        fail_msg: "PHP package is not installed"
+        success_msg: "PHP package is installed"
+
+    - name: Verify | Assert PHP apache SAPI package present
+      ansible.builtin.assert:
+        that:
+          - "'libapache2-mod-php' in ansible_facts.packages"
+        fail_msg: "libapache2-mod-php package is not installed"
+        success_msg: "libapache2-mod-php package is installed"
+
+    - name: Verify | Check apache config syntax
+      ansible.builtin.command: /usr/sbin/apache2ctl -t
+      changed_when: false
+
+    - name: Verify | Generate unique gold payload
+      ansible.builtin.set_fact:
+        gold_payload: "sa-php-apache-gold-{{ inventory_hostname }}-{{ ansible_date_time.iso8601 }}-{{ 100000 | random }}"
+
+    - name: Verify | Compute expected sha256 on the control side
+      ansible.builtin.set_fact:
+        gold_expected_hash: "{{ gold_payload | hash('sha256') }}"
+
+    - name: Verify | GOLD run real php code (fs write/read round-trip + sha256)
+      ansible.builtin.command:
+        argv:
+          - php
+          - -r
+          - >-
+            $p = $argv[1]; $f = $argv[2];
+            file_put_contents($f, $p);
+            $r = file_get_contents($f);
+            if ($r !== $p) { fwrite(STDERR, "fs round-trip mismatch\n"); exit(2); }
+            echo hash('sha256', $r);
+            unlink($f);
+          - "{{ gold_payload }}"
+          - "/tmp/sa-php-apache-gold-{{ inventory_hostname }}.txt"
+      changed_when: false
+      register: gold_run
+
+    - name: Verify | Assert gold hash equals the independently computed value
+      ansible.builtin.assert:
+        that:
+          - gold_run.stdout | trim == gold_expected_hash
+        fail_msg: "php sha256 {{ gold_run.stdout | trim }} != control-side expected {{ gold_expected_hash }}"
+        success_msg: "php computed sha256 matches control-side sha256 — real execution proven"
+
+    # --- Xdebug functional proof (opted in via molecule host_vars) ---
+    # Docker scenario is Debian-family only: settings are scoped to the
+    # apache2 SAPI, so the CLI proof here is extension-loaded plus the
+    # settings ini in apache2/conf.d.
+    - name: Verify | Xdebug | Prove the extension is loaded
+      when: option_install_xdebug | default(false) | bool
+      block:
+        - name: Verify | Xdebug | Query extension
+          ansible.builtin.command: >-
+            php -r 'echo extension_loaded("xdebug") ? "loaded" : "missing";'
+          register: _xdebug_loaded
+          changed_when: false
+
+        - name: Verify | Xdebug | Assert extension loaded
+          ansible.builtin.assert:
+            that:
+              - "_xdebug_loaded.stdout | trim == 'loaded'"
+            fail_msg: "Xdebug extension is not loaded: {{ _xdebug_loaded.stdout }}"
+            success_msg: "Xdebug extension loaded"
+
+        - name: Verify | Xdebug | Assert apache2 SAPI settings ini present
+          ansible.builtin.command: >-
+            find /etc/php -path '*/apache2/conf.d/sa-php-apache-xdebug.ini'
+          register: _xdebug_ini_find
+          changed_when: false
+
+        - name: Verify | Xdebug | Assert settings ini exists
+          ansible.builtin.assert:
+            that:
+              - _xdebug_ini_find.stdout | length > 0
+            fail_msg: "xdebug settings ini is missing from /etc/php/*/apache2/conf.d/"
+            success_msg: "xdebug settings ini present in apache2 SAPI conf.d"

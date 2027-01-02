@@ -1,114 +1,99 @@
-- name: XDebug | dependencies
-  apt: state=present pkg="php{{ php_version }}-dev"
+---
+# Optional Xdebug. The legacy role compiled Xdebug 2.5.5 from source — that
+# release predates PHP 8 and is unusable on any supported platform. The port
+# installs the distribution xdebug package instead (xdebug 3.x), distro-
+# tracked like the rest of the stack. The legacy xdebug.remote_* options are
+# mapped to xdebug 3 syntax in templates/php_debug/xdebug.ini.j2.
+
+- name: XDEBUG | Install distribution xdebug package
+  ansible.builtin.package:
+    name: "{{ php_xdebug_pkg }}"
+    state: present
   retries: 3
   register: result
-  until: not result.failed
-  become: yes
-  tags:
-    -xdebug
+  until: result is not failed
+  become: true
+  notify: Restart apache2
 
-- name: XDebug | Make temporary directory
-  command: mktemp -d
-  register: xdebug_workspace
-  tags:
-    -xdebug
-    -skip_ansible_lint
+- name: XDEBUG | Detect installed PHP version (Debian)
+  ansible.builtin.command: "{{ php_bin }} -r 'echo PHP_MAJOR_VERSION, \".\", PHP_MINOR_VERSION;'"
+  register: _xdebug_php_ver
+  changed_when: false
+  when: ansible_os_family == "Debian"
 
-- name: XDebug | Detect module path
-  shell: "echo `/usr/bin/php{{ php_version }} -i | grep extension_dir | awk '{print $(NF)}'`"
-  register: php_module_path
-  tags:
-    -xdebug
-    -skip_ansible_lint
+# Migrate hosts configured by the all-SAPI layout: those settings turned
+# xdebug debug-autostart on for the CLI (breaking composer under a pty).
+# The apache2-scoped files below take over.
+- name: XDEBUG | Remove all-SAPI settings enabled via phpenmod (Debian)
+  ansible.builtin.command: "/usr/sbin/phpdismod -v {{ _xdebug_php_ver.stdout }} sa-php-apache-xdebug sa-php-apache-devbox"
+  changed_when: false
+  failed_when: false
+  become: true
+  when: ansible_os_family == "Debian"
 
-- name: XDebug | Detect ini path
-  shell: echo `/usr/bin/php{{ php_version }} -i | grep "Scan this dir for additional .ini files" | awk '{print $(NF)}'`
-  register: php_extension_conf_path
-  tags:
-    -xdebug
-    -skip_ansible_lint
+- name: XDEBUG | Drop legacy mods-available settings files (Debian)
+  ansible.builtin.file:
+    path: "/etc/php/{{ _xdebug_php_ver.stdout }}/mods-available/{{ item }}"
+    state: absent
+  loop:
+    - sa-php-apache-xdebug.ini
+    - sa-php-apache-devbox.ini
+  become: true
+  when: ansible_os_family == "Debian"
 
-
-- name: XDebug | Download Xdebug
-  get_url:
-    url: "http://xdebug.org/files/xdebug-{{ php_xdebug_version }}.tgz"
-    dest: "{{ xdebug_workspace.stdout }}/xdebug-{{ php_xdebug_version }}.tgz"
-  tags:
-    -xdebug
-
-- name: XDebug | Untar Xdebug.
-  command: >
-    tar -C {{ xdebug_workspace.stdout }} -xvzf {{ xdebug_workspace.stdout }}/xdebug-{{ php_xdebug_version }}.tgz
-    creates={{ xdebug_workspace.stdout }}/xdebug-{{ php_xdebug_version }}/README
-  tags:
-    -xdebug
-    -skip_ansible_lint
-
-- name: XDebug | Build Xdebug.
-  command: "{{ item.exec }}"
-  args:
-    chdir: "{{ xdebug_workspace.stdout }}/xdebug-{{ php_xdebug_version }}"
-    creates: "{{ xdebug_workspace.stdout }}/xdebug-{{ php_xdebug_version }}/modules/xdebug.so"
-  with_items:
-    - { exec : "/usr/bin/phpize{{ php_version }}" }
-    - { exec : "./configure --with-php-config=/usr/bin/php-config{{ php_version }}" }
-    - { exec : "make" }
-  tags:
-    -xdebug
-
-- name: XDebug | Ensure php module path exists.
-  file:
-    path: "{{ php_module_path.stdout }}"
-    state: directory
-    owner: root
-    group: root
-    mode: 0755
-  become: yes
-  tags:
-    -xdebug
-
-- name: XDebug | Move Xdebug module into place.
-  copy:
-    src: "{{ xdebug_workspace.stdout }}/xdebug-{{ php_xdebug_version }}/modules/xdebug.so"
-    dest: "{{ php_module_path.stdout }}/xdebug.so"
-    remote_src: yes
-  become: yes
-  tags:
-    -xdebug
-
-- name: XDebug | Copy xdebug INI into php.d folder.
-  template:
+# phpenmod enables a module for EVERY SAPI (cli + apache2). The legacy role
+# scoped its xdebug ini to the apache2 SAPI only (its /cli/ -> /apache2/
+# path replace) — that scope matters: with xdebug.mode=debug +
+# start_with_request=yes active on the CLI, every php invocation (composer
+# in particular) tries to start a debugger session, and composer's
+# xdebug-avoidance re-exec blocks reading stdin when run under a pty.
+# Write the settings straight into the apache2 SAPI conf.d instead.
+- name: XDEBUG | Publish xdebug settings (Debian, apache2 SAPI only)
+  ansible.builtin.template:
     src: "{{ role_dir }}/templates/php_debug/xdebug.ini.j2"
-    dest: "{{ php_extension_conf_path.stdout.replace('/cli/','/apache2/') }}/xdebug.ini"
-    owner: root
-    group: root
-    mode: 0644
-  with_items:
-    - {
-       php_module_path: "{{ php_module_path.stdout }}"
-      }
-  become: yes
-  tags:
-    -xdebug
+    dest: "/etc/php/{{ _xdebug_php_ver.stdout }}/apache2/conf.d/sa-php-apache-xdebug.ini"
+    mode: "0644"
+  become: true
+  when: ansible_os_family == "Debian"
+  notify: Restart apache2
 
-- name: XDebug | Errors to browser
-  template:
+- name: XDEBUG | Publish devbox display-error settings (Debian, apache2 SAPI only)
+  ansible.builtin.template:
     src: "{{ role_dir }}/templates/php_debug/devbox.ini.j2"
-    dest: "{{ php_extension_conf_path.stdout.replace('/cli/','/apache2/') }}/devbox.ini"
-    owner: root
-    group: root
-    mode: 0644
-  with_items:
-    - {
-      php_module_path: "{{ php_module_path.stdout }}"
-    }
-  become: yes
-  tags:
-    -xdebug
+    dest: "/etc/php/{{ _xdebug_php_ver.stdout }}/apache2/conf.d/sa-php-apache-devbox.ini"
+    mode: "0644"
+  become: true
+  when: ansible_os_family == "Debian"
+  notify: Restart apache2
 
+# Alpine / EL: direct conf.d write (conf.d is scanned by every SAPI).
 
-- name: XDebug | Forced apache restart for the first time
-  service: name="apache2" state="restarted"
-  become: yes
-  tags:
-    -xdebug
+# Unlike Debian/EL, the Alpine pecl package ships its module ini fully
+# commented out — uncomment the zend_extension line to enable the module
+# (same uncomment pattern the sa-apache Alpine path uses).
+- name: XDEBUG | Enable extension in shipped ini (Alpine ships it commented)
+  ansible.builtin.replace:
+    path: /etc/php82/conf.d/50_xdebug.ini
+    regexp: '^;\s*(zend_extension=xdebug\.so)\s*$'
+    replace: '\1'
+  become: true
+  when: ansible_os_family == "Alpine"
+  notify: Restart apache2
+
+- name: XDEBUG | Publish xdebug settings (Alpine / EL)
+  ansible.builtin.template:
+    src: "{{ role_dir }}/templates/php_debug/xdebug.ini.j2"
+    dest: "{{ php_xdebug_confd }}/sa-php-apache-xdebug.ini"
+    mode: "0644"
+  become: true
+  when: ansible_os_family != "Debian"
+  notify: Restart apache2
+
+- name: XDEBUG | Publish devbox display-error settings (Alpine / EL)
+  ansible.builtin.template:
+    src: "{{ role_dir }}/templates/php_debug/devbox.ini.j2"
+    dest: "{{ php_xdebug_confd }}/sa-php-apache-devbox.ini"
+    mode: "0644"
+  become: true
+  when: ansible_os_family != "Debian"
+  notify: Restart apache2

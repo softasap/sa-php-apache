@@ -1,2 +1,46 @@
 ---
 # vars file for sa-php-apache
+# Per-OS-family package/service names. Kept in vars (not defaults) because
+# role users never need to override these.
+
+# --- Apache ----------------------------------------------------------------
+apache_server_pkg: "{{ 'apache2' if ansible_os_family != 'RedHat' else 'httpd' }}"
+apache_service: "{{ 'apache2' if ansible_os_family != 'RedHat' else 'httpd' }}"
+# Config-syntax checker: apache2ctl sources the Debian envvars (bare
+# apache2 -t fails on ${APACHE_RUN_DIR}); httpd is fine everywhere else.
+apache_config_check: "{{ '/usr/sbin/apache2ctl' if ansible_os_family == 'Debian' else '/usr/sbin/httpd' }}"
+apache_docroot: "{{ '/var/www/localhost/htdocs' if ansible_os_family == 'Alpine' else '/var/www/html' }}"
+
+# --- PHP -------------------------------------------------------------------
+# Base interpreter package. Alpine version-pins PHP in the package name
+# (3.19 ships PHP 8.2 -> `php82`; the generic/alpine319 box's repos are
+# actually pinned to v3.18). There is no `php` metapackage there.
+php_base_pkg: "{{ 'php' if ansible_os_family != 'Alpine' else 'php82' }}"
+# CLI binary name. Alpine ships only the versioned `php82` (no `php`
+# symlink in the generic/alpine319 box).
+php_bin: "{{ 'php82' if ansible_os_family == 'Alpine' else 'php' }}"
+# Apache SAPI: mod_php on Debian/Alpine, php-fpm on EL (mod_php was
+# dropped from RHEL 9 — no libphp package exists in the AppStream).
+php_apache_pkg: "{{ 'libapache2-mod-php' if ansible_os_family == 'Debian'
+                    else 'php-fpm' if ansible_os_family == 'RedHat'
+                    else 'php82-apache2' }}"
+# Core extension set (the legacy php-mysql/intl/xmlrpc/curl/gd defaults,
+# mapped to distribution package names; xmlrpc dropped — removed in PHP 8).
+php_common_ext: "{{ ['php82-mysqli', 'php82-pdo_mysql', 'php82-intl', 'php82-curl', 'php82-gd']
+                    if ansible_os_family == 'Alpine'
+                    else ['php-mysql', 'php-intl', 'php-curl', 'php-gd'] if ansible_os_family == 'Debian'
+                    else ['php-mysqlnd', 'php-intl', 'php-gd'] }}"
+# Extensions Composer's installer needs (openssl is always-on on
+# Debian/EL; Alpine ships it as a separate php82-openssl subpackage, and
+# php82-phar is required for the installer to build the phar).
+php_composer_prereq: "{{ ['php82-openssl', 'php82-mbstring', 'php82-phar'] if ansible_os_family == 'Alpine'
+                         else ['php-mbstring'] }}"
+# Xdebug 3.x distribution package (legacy compiled Xdebug 2.5.5 from
+# source; that release predates PHP 8 and cannot be built against it).
+php_xdebug_pkg: "{{ 'php82-pecl-xdebug' if ansible_os_family == 'Alpine' else 'php-xdebug' }}"
+
+# Directory the xdebug settings land in, per family. Debian has no shared
+# mods-available — the version is detected at runtime and the settings are
+# enabled with phpenmod (see tasks_xdebug.yml). Alpine/EL take a direct
+# conf.d write.
+php_xdebug_confd: "{{ '/etc/php82/conf.d' if ansible_os_family == 'Alpine' else '/etc/php.d' }}"

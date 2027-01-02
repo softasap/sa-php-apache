@@ -1,0 +1,211 @@
+---
+# Verify sa-php-apache: packages, services, apache config syntax, and the
+# GOLD double round-trip — (a) CLI: php writes a unique payload to a file,
+# reads it back and prints its sha256, asserted against an independently
+# computed control-side hash; (b) WEB: apache serves a .php probe from the
+# docroot whose rendered output is asserted against control-side values
+# (proves mod_php/php-fpm integration, not just package presence).
+- name: Verify sa-php-apache installation
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Set per-family facts
+      ansible.builtin.set_fact:
+        _apache_pkg: "{{ 'apache2' if ansible_os_family != 'RedHat' else 'httpd' }}"
+        _apache_service: "{{ 'apache2' if ansible_os_family != 'RedHat' else 'httpd' }}"
+        _apache_check: "{{ '/usr/sbin/apache2ctl' if ansible_os_family == 'Debian' else '/usr/sbin/httpd' }}"
+        _docroot: "{{ '/var/www/localhost/htdocs' if ansible_os_family == 'Alpine' else '/var/www/html' }}"
+        _php_bin: "{{ 'php82' if ansible_os_family == 'Alpine' else 'php' }}"
+
+    - name: Verify | Assert apache package present
+      ansible.builtin.assert:
+        that:
+          - _apache_pkg in ansible_facts.packages
+        fail_msg: "{{ _apache_pkg }} package is not installed"
+        success_msg: "{{ _apache_pkg }} package is installed"
+
+    - name: Verify | Assert PHP package present
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.packages.keys() | select('match', '^php') | list | length > 0
+        fail_msg: "PHP package is not installed"
+        success_msg: "PHP package is installed"
+
+    - name: Verify | Assert PHP SAPI package present (mod_php / php-fpm)
+      ansible.builtin.assert:
+        that:
+          - >-
+            'libapache2-mod-php' in ansible_facts.packages
+            or 'php82-apache2' in ansible_facts.packages
+            or 'php-fpm' in ansible_facts.packages
+        fail_msg: "no PHP apache SAPI package (libapache2-mod-php / php82-apache2 / php-fpm) is installed"
+        success_msg: "PHP apache SAPI package is installed"
+
+    - name: Verify | Collect service facts (systemd families)
+      ansible.builtin.service_facts:
+      when: ansible_os_family != 'Alpine'
+
+    - name: Verify | Assert apache running (systemd families)
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services[_apache_service + '.service'].state == 'running'
+        fail_msg: "{{ _apache_service }} is not running"
+        success_msg: "{{ _apache_service }} is running"
+      when: ansible_os_family != 'Alpine'
+
+    - name: Verify | Assert php-fpm running (EL)
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['php-fpm.service'].state == 'running'
+        fail_msg: "php-fpm is not running"
+        success_msg: "php-fpm is running"
+      when: ansible_os_family == 'RedHat'
+
+    - name: Verify | Assert apache running (Alpine / OpenRC)
+      ansible.builtin.command: rc-service apache2 status
+      changed_when: false
+      when: ansible_os_family == 'Alpine'
+
+    - name: Verify | Check apache config syntax
+      ansible.builtin.command: "{{ _apache_check }} -t"
+      changed_when: false
+
+    - name: Verify | Report CLI php version
+      ansible.builtin.command: "{{ _php_bin }} -r 'echo PHP_VERSION;'"
+      changed_when: false
+      register: _php_cli_version
+
+    # --- GOLD layer (a): php actually executes real code (fs + hash) ---
+    - name: Verify | Generate unique gold payload
+      ansible.builtin.set_fact:
+        gold_payload: "sa-php-apache-gold-{{ inventory_hostname }}-{{ ansible_date_time.iso8601 }}-{{ 100000 | random }}"
+
+    - name: Verify | Compute expected sha256 on the control side
+      ansible.builtin.set_fact:
+        gold_expected_hash: "{{ gold_payload | hash('sha256') }}"
+
+    - name: Verify | GOLD run real php code (fs write/read round-trip + sha256)
+      ansible.builtin.command:
+        argv:
+          - "{{ _php_bin }}"
+          - -r
+          - >-
+            $p = $argv[1]; $f = $argv[2];
+            file_put_contents($f, $p);
+            $r = file_get_contents($f);
+            if ($r !== $p) { fwrite(STDERR, "fs round-trip mismatch\n"); exit(2); }
+            echo hash('sha256', $r);
+            unlink($f);
+          - "{{ gold_payload }}"
+          - "/tmp/sa-php-apache-gold-{{ inventory_hostname }}.txt"
+      changed_when: false
+      register: gold_run
+
+    - name: Verify | Assert gold hash equals the independently computed value
+      ansible.builtin.assert:
+        that:
+          - gold_run.stdout | trim == gold_expected_hash
+        fail_msg: "php sha256 {{ gold_run.stdout | trim }} != control-side expected {{ gold_expected_hash }}"
+        success_msg: "php computed sha256 matches control-side sha256 — real execution proven"
+
+    # --- GOLD layer (b): apache serves a rendered .php page on localhost ---
+    - name: Verify | GOLD write php probe into the docroot
+      ansible.builtin.copy:
+        dest: "{{ _docroot }}/sa_php_gold_probe.php"
+        content: "<?php echo 'SAPHPEGOLD:' . '{{ gold_payload }}' . ':' . PHP_VERSION;"
+        mode: "0644"
+
+    - name: Verify | GOLD fetch the probe through apache
+      ansible.builtin.uri:
+        url: http://localhost/sa_php_gold_probe.php
+        return_content: true
+      register: _web_probe
+
+    - name: Verify | GOLD assert php executed through apache with expected output
+      ansible.builtin.assert:
+        that:
+          - _web_probe.content == 'SAPHPEGOLD:' + gold_payload + ':' + (_php_cli_version.stdout | trim)
+        fail_msg: "GOLD web round-trip failed: {{ _web_probe.content }}"
+        success_msg: "GOLD web round-trip OK: apache rendered {{ _web_probe.content }}"
+
+    - name: Verify | GOLD cleanup probe file
+      ansible.builtin.file:
+        path: "{{ _docroot }}/sa_php_gold_probe.php"
+        state: absent
+
+    # --- Composer sanity (installed by default) ---
+    - name: Verify | Composer runs
+      ansible.builtin.command: /usr/local/bin/composer --version
+      changed_when: false
+      register: _composer_version
+      when: option_install_composer | default(true) | bool
+
+    - name: Verify | Assert composer version parseable
+      ansible.builtin.assert:
+        that:
+          - "'Composer version' in _composer_version.stdout"
+        fail_msg: "composer did not report a version: {{ _composer_version.stdout }}"
+        success_msg: "{{ _composer_version.stdout | trim }}"
+      when: option_install_composer | default(true) | bool
+
+    # --- Xdebug functional proof (opted in via molecule host_vars) ---
+    # Debian-family: the role scopes xdebug.mode=debug to the apache2 SAPI
+    # (legacy behavior; debug-autostart on the CLI breaks composer), so the
+    # proof there is extension-loaded + the settings ini in apache2/conf.d.
+    # Alpine/EL share one conf.d across SAPIs, so the CLI reports the mode.
+    - name: Verify | Xdebug | Prove the extension is loaded
+      when: option_install_xdebug | default(false) | bool
+      block:
+        - name: Verify | Xdebug | Query extension
+          ansible.builtin.command: >-
+            {{ _php_bin }} -r 'echo extension_loaded("xdebug") ? "loaded" : "missing";'
+          register: _xdebug_loaded
+          changed_when: false
+
+        - name: Verify | Xdebug | Assert extension loaded
+          ansible.builtin.assert:
+            that:
+              - "_xdebug_loaded.stdout | trim == 'loaded'"
+            fail_msg: "Xdebug extension is not loaded: {{ _xdebug_loaded.stdout }}"
+            success_msg: "Xdebug extension loaded"
+
+        - name: Verify | Xdebug | Assert debug-mode settings active (Alpine / EL shared conf.d)
+          ansible.builtin.command: >-
+            {{ _php_bin }} -r 'echo ini_get("xdebug.mode");'
+          register: _xdebug_mode
+          changed_when: false
+          when: ansible_os_family != "Debian"
+
+        - name: Verify | Xdebug | Assert mode is debug
+          ansible.builtin.assert:
+            that:
+              - "'debug' in _xdebug_mode.stdout"
+            fail_msg: "Xdebug mode is not debug: {{ _xdebug_mode.stdout }}"
+            success_msg: "Xdebug active in debug mode ({{ _xdebug_mode.stdout }})"
+          when: ansible_os_family != "Debian"
+
+        - name: Verify | Xdebug | Assert apache2 SAPI settings ini present (Debian)
+          ansible.builtin.command: >-
+            find /etc/php -path '*/apache2/conf.d/sa-php-apache-xdebug.ini'
+          register: _xdebug_ini_find
+          changed_when: false
+          when: ansible_os_family == "Debian"
+
+        - name: Verify | Xdebug | Assert settings ini exists
+          ansible.builtin.assert:
+            that:
+              - _xdebug_ini_find.stdout | length > 0
+            fail_msg: "xdebug settings ini is missing from /etc/php/*/apache2/conf.d/"
+            success_msg: "xdebug settings ini present in apache2 SAPI conf.d"
+          when: ansible_os_family == "Debian"
+
+    - name: Verify | Report installed versions
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: php {{ _php_cli_version.stdout | trim }},
+          apache {{ _apache_pkg }}, composer {{ _composer_version.stdout | trim | default('n/a') }}

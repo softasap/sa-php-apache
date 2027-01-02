@@ -1,0 +1,57 @@
+---
+# Installs the apache webserver the role wires PHP into. Debian/Ubuntu:
+# apache2. Alpine: apache2 (apk, OpenRC needs explicit enable). EL: httpd.
+# The legacy role assumed a companion sa-apache had installed it — the port
+# installs it itself (a package no-op when the companion already did).
+
+- name: APACHE | Install apache (Debian)
+  when: ansible_os_family == "Debian"
+  block:
+    - name: APACHE | Install apache2
+      ansible.builtin.apt:
+        name: "{{ apache_server_pkg }}"
+        state: present
+        update_cache: true
+        cache_valid_time: 86400
+      retries: 3
+      register: result
+      until: result is not failed
+      become: true
+      notify: Restart apache2
+
+- name: APACHE | Install apache (Alpine)
+  when: ansible_os_family == "Alpine"
+  block:
+    - name: APACHE | Install apache2
+      ansible.builtin.package:
+        name: "{{ apache_server_pkg }}"
+        update_cache: true
+        state: present
+      retries: 3
+      register: result
+      until: result is not failed
+      become: true
+      notify: Restart apache2
+
+- name: APACHE | Install httpd (EL)
+  when: ansible_os_family == "RedHat"
+  block:
+    - name: APACHE | Install httpd
+      ansible.builtin.package:
+        name: "{{ apache_server_pkg }}"
+        state: present
+      retries: 3
+      register: result
+      until: result is not failed
+      become: true
+      notify: Restart apache2
+
+# OpenRC does not auto-enable services on package install; systemd units
+# are started by package postinsts on the Debian/EL families.
+- name: APACHE | Enable and start apache
+  ansible.builtin.service:
+    name: "{{ apache_service }}"
+    enabled: true
+    state: started
+  become: true
+  when: ansible_os_family == 'Alpine' and not docker_test | default(false)

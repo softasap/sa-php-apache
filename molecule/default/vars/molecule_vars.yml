@@ -1,0 +1,6 @@
+---
+# The role's own defaults are the configuration under test; the optional
+# xdebug leg is exercised because the molecule host_vars set
+# option_install_xdebug: true. No vhost overrides are needed: the role
+# leaves the distribution's default vhost in place, so the GOLD round-trip
+# in verify.yml can serve a PHP probe from the docroot.
